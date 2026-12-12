@@ -1,26 +1,50 @@
 import json
+import time
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from src.db import EvalRun, get_db, init_db
 from src.guardrails import run_all_guardrails
+from src.logging_config import setup_logging
 from src.schemas import EvaluateRequest, EvaluateResponse, GuardrailCheckResult
+
+logger = setup_logging()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    logger.info("service_started", extra={"extra_data": {"event": "startup"}})
     yield
 
 
 app = FastAPI(
     title="LLM Guard API",
     description="Automated guardrail and evaluation release-gate microservice for LLM outputs.",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    start = time.perf_counter()
+    response = await call_next(request)
+    duration_ms = round((time.perf_counter() - start) * 1000, 2)
+    logger.info(
+        "http_request",
+        extra={
+            "extra_data": {
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": response.status_code,
+                "duration_ms": duration_ms,
+            }
+        },
+    )
+    return response
 
 
 @app.get("/health")
@@ -43,6 +67,19 @@ def evaluate_llm_output(
     db.add(db_run)
     db.commit()
     db.refresh(db_run)
+
+    failed_check_names = [c.check_name for c in checks if not c.passed]
+    logger.info(
+        "evaluation_completed",
+        extra={
+            "extra_data": {
+                "run_id": db_run.id,
+                "model_name": db_run.model_name,
+                "overall_passed": db_run.overall_passed,
+                "failed_checks": failed_check_names,
+            }
+        },
+    )
 
     return EvaluateResponse(
         run_id=db_run.id,
