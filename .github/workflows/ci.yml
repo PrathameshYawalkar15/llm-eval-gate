@@ -1,4 +1,4 @@
-name: CI
+name: CI/CD
 
 on:
   push:
@@ -6,8 +6,14 @@ on:
   pull_request:
     branches: [ main ]
 
+env:
+  AWS_REGION: ap-southeast-2
+  ECR_REPOSITORY: llm-eval-gate
+  LAMBDA_FUNCTION_NAME: llm-eval-gate
+
 jobs:
   test:
+    name: PyTest Suite
     runs-on: ubuntu-latest
 
     steps:
@@ -18,11 +24,85 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run PyTest
-        run: python -m pytest -v
+      - name: Run PyTest and export JUnit XML
+        run: |
+          mkdir -p reports
+          python -m pytest -v --junitxml=reports/junit.xml
+
+      - name: Upload JUnit report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-junit-report
+          path: reports/junit.xml
+
+  deploy-and-verify:
+    name: Build, Deploy to AWS Lambda & Live Smoke Test
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download JUnit report
+        uses: actions/download-artifact@v4
+        with:
+          name: pytest-junit-report
+          path: reports
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push image to ECR
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build --platform linux/amd64 --provenance=false --sbom=false \
+            -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG \
+            -t $ECR_REGISTRY/$ECR_REPOSITORY:latest .
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
+          echo "image_uri=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+      - name: Update AWS Lambda container image
+        run: |
+          aws lambda update-function-code \
+            --function-name ${{ env.LAMBDA_FUNCTION_NAME }} \
+            --image-uri ${{ steps.build-image.outputs.image_uri }} \
+            --region ${{ env.AWS_REGION }}
+          aws lambda wait function-updated \
+            --function-name ${{ env.LAMBDA_FUNCTION_NAME }} \
+            --region ${{ env.AWS_REGION }}
+
+      - name: Run live AWS smoke tests
+        env:
+          LAMBDA_FUNCTION_URL: ${{ secrets.LAMBDA_FUNCTION_URL }}
+          API_KEY: ${{ secrets.API_KEY }}
+        run: python scripts/smoke_test.py
+
+      - name: Archive JUnit test report to S3
+        env:
+          S3_BUCKET: ${{ secrets.S3_ARTIFACTS_BUCKET }}
+        run: |
+          aws s3 cp reports/junit.xml \
+            s3://$S3_BUCKET/ci-reports/${{ github.run_id }}/junit.xml \
+            --region ${{ env.AWS_REGION }}
