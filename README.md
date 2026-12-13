@@ -166,3 +166,13 @@ llm-guard-api/
 ## Tech Stack
 
 Python 3.11 • FastAPI • Pydantic v2 • SQLAlchemy • SQLite • PyTest • Docker • GitHub Actions
+
+## AWS Cloud Deployment (`ap-southeast-2`)
+
+This service is containerized and deployed serverless on AWS using a fully automated CI/CD quality gate:
+
+* **Serverless Compute:** Containerized FastAPI application running on **AWS Lambda** (Container Image + Function URL) via **AWS Lambda Web Adapter** on port `8080`.
+* **Container Registry:** Immutable commit-SHA images built and pushed to **Amazon ECR**.
+* **Security:** `X-API-Key` authentication backed by **AWS Secrets Manager** (`llm-eval-gate/api-key`) using a least-privilege IAM execution role. `/health` remains public for readiness probes.
+* **Observability:** Structured JSON logs (`http_request`, `evaluation_completed`, request latency, and failed guardrail names) streamed to **Amazon CloudWatch Logs**.
+* **CI/CD & Test Reporting:** GitHub Actions runs PyTest on every PR and push; merges to `main` push a new ECR image, update Lambda, execute live post-deployment smoke tests (`scripts/smoke_test.py`), and archive JUnit XML reports to a private **Amazon S3** bucket.
