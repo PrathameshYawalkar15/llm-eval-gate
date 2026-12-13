@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from src.auth import verify_api_key
 from src.db import EvalRun, get_db, init_db
 from src.guardrails import run_all_guardrails
 from src.logging_config import setup_logging
@@ -52,7 +53,11 @@ def health_check() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/evaluate", response_model=EvaluateResponse)
+@app.post(
+    "/evaluate",
+    response_model=EvaluateResponse,
+    dependencies=[Depends(verify_api_key)],
+)
 def evaluate_llm_output(
     request: EvaluateRequest,
     db: Session = Depends(get_db),
@@ -89,7 +94,11 @@ def evaluate_llm_output(
     )
 
 
-@app.get("/runs", response_model=list[EvaluateResponse])
+@app.get(
+    "/runs",
+    response_model=list[EvaluateResponse],
+    dependencies=[Depends(verify_api_key)],
+)
 def list_eval_runs(
     limit: int = 20,
     db: Session = Depends(get_db),
@@ -106,7 +115,11 @@ def list_eval_runs(
     ]
 
 
-@app.get("/runs/{run_id}", response_model=EvaluateResponse)
+@app.get(
+    "/runs/{run_id}",
+    response_model=EvaluateResponse,
+    dependencies=[Depends(verify_api_key)],
+)
 def get_eval_run(
     run_id: int,
     db: Session = Depends(get_db),
